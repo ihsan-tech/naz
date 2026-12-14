@@ -1,0 +1,73 @@
+# Builds Orbit.ipa (unsigned) from the Orbit-iOS-build.zip in this repository, on GitHub's Mac machines.
+#
+# How to use:
+#   1. Put this file in your repo at  .github/workflows/build-ipa.yml
+#   2. Upload the newest Orbit-iOS-build.zip to the top of the repo (replace the old one).
+#   3. Actions tab → "Build Orbit IPA" → Run workflow (it also runs by itself when you upload a new zip).
+#   4. When it's green, open the run and download "Orbit-ipa" → inside is Orbit.ipa. Sign / sideload it as usual.
+name: Build Orbit IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '**.zip'
+      - '.github/workflows/build-ipa.yml'
+
+jobs:
+  ipa:
+    runs-on: xcode-27          # Capacitor 9 needs Xcode 27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Unzip the Orbit project
+        run: |
+          # finds Orbit-iOS-build.zip even if it was renamed, e.g. "Orbit-iOS-build (1).zip"
+          ZIP="$(find . -maxdepth 3 -type f -iname 'Orbit-iOS-build*.zip' -not -path './.git/*' | head -n 1)"
+          if [ -z "$ZIP" ]; then
+            echo "::error::Orbit-iOS-build.zip isn't in the repo. Upload it to the top folder and run again."
+            echo "Files in the repo:"; ls -la
+            exit 1
+          fi
+          echo "Using: $ZIP"
+          rm -rf work && mkdir work
+          unzip -q "$ZIP" -d work
+          test -f work/orbit-app/package.json || { echo "::error::The zip doesn't contain orbit-app/"; ls -R work | head -40; exit 1; }
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24     # Capacitor 9 needs Node 24
+          cache: npm
+          cache-dependency-path: work/orbit-app/package-lock.json
+
+      - name: Install Capacitor
+        working-directory: work/orbit-app
+        run: npm ci
+
+      - name: Copy the web app into the iOS project
+        working-directory: work/orbit-app
+        run: npx cap sync ios
+
+      - name: Build the app (unsigned)
+        working-directory: work/orbit-app
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Pack Orbit.ipa
+        working-directory: work/orbit-app
+        run: |
+          rm -rf Payload && mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry Orbit.ipa Payload
+          ls -lh Orbit.ipa
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Orbit-ipa
+          path: work/orbit-app/Orbit.ipa
+          if-no-files-found: error
